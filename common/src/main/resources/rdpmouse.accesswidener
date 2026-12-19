@@ -1,5 +1,0 @@
-accessWidener	v2	official
-
-accessible	field	net/minecraft/client/MouseHandler	accumulatedDX	D
-accessible	field	net/minecraft/client/MouseHandler	accumulatedDY	D
-accessible	field	net/minecraft/client/MouseHandler	mouseGrabbed	Z

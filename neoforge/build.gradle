@@ -38,7 +38,6 @@ shadowJar {
     from(zipTree(jar.archiveFile))
     configurations = [project.configurations.shadowBundle]
     archiveClassifier = null
-    exclude '*.accesswidener'
 }
 
 configurations {

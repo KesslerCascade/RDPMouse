@@ -1,79 +1,44 @@
 package kesslercascade.rdpmouse.mixin;
 
-import com.mojang.blaze3d.platform.Window;
-import kesslercascade.rdpmouse.RDPMouseCursor;
+import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import kesslercascade.rdpmouse.RDPMouseSdl;
 import kesslercascade.rdpmouse.RDPMouseState;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
-import org.lwjgl.glfw.GLFW;
-import org.lwjgl.glfw.GLFWCursorPosCallback;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.Unique;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Inject;
-import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
+/**
+ * Wraps MouseHandler#onMove(long, x, y, deltaX, deltaY). In RDP mode the deltas are computed from the absolute
+ * cursor positions instead of the relative-mode values (unreliable over RDP); jumps of at least a sixth of the
+ * window height are dropped, as in the 26.2 version. No @Shadow on private fields is needed.
+ */
 @Mixin(MouseHandler.class)
 public abstract class MouseHandlerMixin {
 
-    @Shadow private double accumulatedDX;
-    @Shadow private double accumulatedDY;
-    @Shadow private boolean mouseGrabbed;
-
-    @Unique private GLFWCursorPosCallback rdpmouse$vanillaCallback;
-    @Unique private long rdpmouse$window;
-
-    @Inject(method = "setup", at = @At("RETURN"))
-    private void rdpmouse$onSetup(Window window, CallbackInfo ci) {
-        rdpmouse$window = window.handle();
-        rdpmouse$vanillaCallback = GLFW.glfwSetCursorPosCallback(rdpmouse$window, (win, x, y) -> {
-            if (RDPMouseState.enabled && mouseGrabbed) {
-                if (RDPMouseState.lastX == RDPMouseState.UNSET) {
-                    RDPMouseState.lastX = x;
-                    RDPMouseState.lastY = y;
-                } else {
-                    double dx = x - RDPMouseState.lastX;
-                    double dy = y - RDPMouseState.lastY;
-                    int[] w = new int[1], h = new int[1];
-                    GLFW.glfwGetWindowSize(win, w, h);
-                    if (Math.abs(dx) < h[0] / 6.0 && Math.abs(dy) < h[0] / 6.0) {
-                        accumulatedDX += dx;
-                        accumulatedDY += dy;
-                    }
-                    RDPMouseState.lastX = x;
-                    RDPMouseState.lastY = y;
-                }
-            } else if (rdpmouse$vanillaCallback != null) {
-                rdpmouse$vanillaCallback.invoke(win, x, y);
+    @WrapMethod(method = "onMove")
+    private void rdpmouse$onMove(long window, double x, double y, double deltaX, double deltaY,
+                                 Operation<Void> original) {
+        if (!RDPMouseState.active() || RDPMouseState.bypass) {
+            original.call(window, x, y, deltaX, deltaY);
+            return;
+        }
+        double dx = 0, dy = 0;
+        if (RDPMouseState.lastX != RDPMouseState.UNSET) {
+            dx = x - RDPMouseState.lastX;
+            dy = y - RDPMouseState.lastY;
+            double limit = Minecraft.getInstance().getWindow().getHeight() / 6.0;
+            if (Math.abs(dx) >= limit || Math.abs(dy) >= limit) {
+                dx = 0;
+                dy = 0;
             }
-        });
-    }
-
-    @Inject(method = "grabMouse", at = @At("RETURN"))
-    private void rdpmouse$onGrabMouse(CallbackInfo ci) {
-        if (rdpmouse$window != 0L && RDPMouseState.enabled) {
+        }
+        RDPMouseState.lastX = x;
+        RDPMouseState.lastY = y;
+        original.call(window, x, y, dx, dy);
+        // Keep the cursor away from the window edge (ASSUMPTION: x/y are SDL window coordinates).
+        if (RDPMouseSdl.recenterIfNeeded(window, x, y)) {
             RDPMouseState.reset();
-            GLFW.glfwSetInputMode(rdpmouse$window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_HIDDEN);
-            RDPMouseCursor.clipCursor(rdpmouse$window);
-        }
-    }
-
-    @Inject(method = "releaseMouse", at = @At("HEAD"))
-    private void rdpmouse$onReleaseMouse(CallbackInfo ci) {
-        if (!mouseGrabbed) return;
-        RDPMouseState.reset();
-        if (rdpmouse$window != 0L && RDPMouseState.enabled) {
-            RDPMouseCursor.releaseClip();
-        }
-    }
-
-    @Inject(method = "handleAccumulatedMovement", at = @At("HEAD"))
-    private void rdpmouse$onTick(CallbackInfo ci) {
-        if (RDPMouseState.panDX != 0 || RDPMouseState.panDY != 0) {
-            accumulatedDX += RDPMouseState.panDX;
-            accumulatedDY += RDPMouseState.panDY;
-            RDPMouseState.panDX = 0;
-            RDPMouseState.panDY = 0;
         }
     }
 }

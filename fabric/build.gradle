@@ -7,10 +7,6 @@ architectury {
     fabric()
 }
 
-loom {
-    accessWidenerPath = project(':common').loom.accessWidenerPath
-}
-
 configurations {
     common { canBeResolved = true; canBeConsumed = false }
     compileClasspath.extendsFrom common
@@ -27,10 +23,6 @@ dependencies {
 }
 
 processResources {
-    from(project(':common').sourceSets.main.resources) {
-        include 'rdpmouse.accesswidener'
-    }
-
     inputs.property 'version', project.version
     filesMatching('fabric.mod.json') {
         expand version: inputs.properties.version
