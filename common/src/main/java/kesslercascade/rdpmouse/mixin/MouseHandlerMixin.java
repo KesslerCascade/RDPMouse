@@ -2,6 +2,7 @@ package kesslercascade.rdpmouse.mixin;
 
 import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import kesslercascade.rdpmouse.RDPMouseSdl;
 import kesslercascade.rdpmouse.RDPMouseState;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.MouseHandler;
@@ -35,5 +36,9 @@ public abstract class MouseHandlerMixin {
         RDPMouseState.lastX = x;
         RDPMouseState.lastY = y;
         original.call(window, x, y, dx, dy);
+        // Keep the cursor away from the window edge (ASSUMPTION: x/y are SDL window coordinates).
+        if (RDPMouseSdl.recenterIfNeeded(window, x, y)) {
+            RDPMouseState.reset();
+        }
     }
 }

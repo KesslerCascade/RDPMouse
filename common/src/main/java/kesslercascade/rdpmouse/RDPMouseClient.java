@@ -2,6 +2,7 @@ package kesslercascade.rdpmouse;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import kesslercascade.rdpmouse.mixin.MouseHandlerAccess;
+import net.minecraft.client.InputType;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
@@ -84,9 +85,13 @@ public final class RDPMouseClient {
             RDPMouseSdl.enterAbsoluteMode(window);
             RDPMouseState.reset();
             RDPMouseState.applied = true;
+            hideCursorViaVanilla(mc);
         } else if (want) {
             RDPMouseSdl.keepAbsolute(window);
             RDPMouseSdl.confineToWindow(window); // window size may change
+            if (mc.getLastInputType().isMouse()) { // a click switches vanilla back to "mouse"; hide again
+                hideCursorViaVanilla(mc);
+            }
         } else if (!want && RDPMouseState.applied) {
             if (grabbed) {
                 RDPMouseSdl.restoreRelativeMode(window); // toggled off, mouse stays grabbed
@@ -95,7 +100,16 @@ public final class RDPMouseClient {
             }
             RDPMouseState.reset();
             RDPMouseState.applied = false;
+            mc.setLastInputType(InputType.MOUSE); // vanilla shows the cursor again
         }
+    }
+
+    /**
+     * Hides the cursor through vanilla's own input-type handling (keyboard input type = cursor hidden) instead of
+     * calling SDL_HideCursor directly, so vanilla's cursor state stays consistent and it can show it again itself.
+     */
+    private static void hideCursorViaVanilla(Minecraft mc) {
+        mc.setLastInputType(InputType.KEYBOARD_ARROW);
     }
 
     /** Arrow keys -> synthetic mouse movement through onMove (bypassed by the mixin wrapper). */
