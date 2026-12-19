@@ -1,11 +1,16 @@
 package kesslercascade.rdpmouse;
 
+import com.mojang.blaze3d.platform.InputConstants;
+import kesslercascade.rdpmouse.mixin.MouseHandlerAccess;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
-import org.lwjgl.glfw.GLFW;
 
+/**
+ * Client tick logic. Instead of mixins on grabMouse/releaseMouse, a per-tick state machine checks whether the
+ * mouse is grabbed and applies/removes the SDL absolute-cursor mode idempotently.
+ */
 public final class RDPMouseClient {
 
     public static final RDPMouseClient INSTANCE = new RDPMouseClient();
@@ -13,45 +18,16 @@ public final class RDPMouseClient {
     public static final KeyMapping.Category RDPMOUSE_CATEGORY =
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("rdpmouse", "category"));
 
-    public static final KeyMapping TOGGLE_KEY = new KeyMapping(
-            "key.rdpmouse.toggle",
-            GLFW.GLFW_KEY_F8,
-            RDPMOUSE_CATEGORY
-    );
-
-    public static final KeyMapping FREE_MOUSE_KEY = new KeyMapping(
-            "key.rdpmouse.freemouse",
-            GLFW.GLFW_KEY_LEFT_ALT,
-            RDPMOUSE_CATEGORY
-    );
-
-    public static final KeyMapping PAN_LEFT = new KeyMapping(
-            "key.rdpmouse.pan_left",
-            GLFW.GLFW_KEY_LEFT,
-            RDPMOUSE_CATEGORY
-    );
-
-    public static final KeyMapping PAN_RIGHT = new KeyMapping(
-            "key.rdpmouse.pan_right",
-            GLFW.GLFW_KEY_RIGHT,
-            RDPMOUSE_CATEGORY
-    );
-
-    public static final KeyMapping PAN_UP = new KeyMapping(
-            "key.rdpmouse.pan_up",
-            GLFW.GLFW_KEY_UP,
-            RDPMOUSE_CATEGORY
-    );
-
-    public static final KeyMapping PAN_DOWN = new KeyMapping(
-            "key.rdpmouse.pan_down",
-            GLFW.GLFW_KEY_DOWN,
-            RDPMOUSE_CATEGORY
-    );
+    public static final KeyMapping TOGGLE_KEY = new KeyMapping("key.rdpmouse.toggle", InputConstants.KEY_F8, RDPMOUSE_CATEGORY);
+    public static final KeyMapping FREE_MOUSE_KEY = new KeyMapping("key.rdpmouse.freemouse", InputConstants.KEY_LALT, RDPMOUSE_CATEGORY);
+    public static final KeyMapping PAN_LEFT = new KeyMapping("key.rdpmouse.pan_left", InputConstants.KEY_LEFT, RDPMOUSE_CATEGORY);
+    public static final KeyMapping PAN_RIGHT = new KeyMapping("key.rdpmouse.pan_right", InputConstants.KEY_RIGHT, RDPMOUSE_CATEGORY);
+    public static final KeyMapping PAN_UP = new KeyMapping("key.rdpmouse.pan_up", InputConstants.KEY_UP, RDPMOUSE_CATEGORY);
+    public static final KeyMapping PAN_DOWN = new KeyMapping("key.rdpmouse.pan_down", InputConstants.KEY_DOWN, RDPMOUSE_CATEGORY);
 
     private boolean wasFreeMouse = false;
     private boolean releasedForFree = false;
-
+    private boolean sdlChecked = false;
     private int panLeftTicks, panRightTicks, panUpTicks, panDownTicks;
 
     private RDPMouseClient() {}
@@ -61,29 +37,28 @@ public final class RDPMouseClient {
     }
 
     public void onClientTick(Minecraft mc) {
-        // Toggle
+        long window = mc.getWindow().handle();
+
+        // One-time sanity check: Window#handle() must be a valid SDL window
+        if (!sdlChecked) {
+            sdlChecked = true;
+            if (!RDPMouseSdl.isValidWindow(window)) {
+                RDPMouseState.broken = true;
+                RDPMouse.LOGGER.error("RDPMouse: window handle is not a valid SDL window; mod disabled");
+            }
+        }
+        if (RDPMouseState.broken) return;
+
         while (TOGGLE_KEY.consumeClick()) {
             RDPMouseState.enabled = !RDPMouseState.enabled;
             RDPMouseState.reset();
-
-            long window = mc.getWindow().handle();
-            if (mc.mouseHandler.isMouseGrabbed()) {
-                if (RDPMouseState.enabled) {
-                    GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_HIDDEN);
-                    RDPMouseCursor.clipCursor(window);
-                } else {
-                    GLFW.glfwSetInputMode(window, GLFW.GLFW_CURSOR, GLFW.GLFW_CURSOR_DISABLED);
-                    RDPMouseCursor.releaseClip();
-                }
-            }
-
             if (mc.player != null) {
                 String key = RDPMouseState.enabled ? "rdpmouse.status.on" : "rdpmouse.status.off";
                 mc.player.sendOverlayMessage(Component.translatable(key));
             }
         }
 
-        // Free mouse (hold to release grab)
+        // Free mouse (hold to release the grab)
         boolean holdingFree = FREE_MOUSE_KEY.isDown();
         if (holdingFree && !wasFreeMouse) {
             if (mc.mouseHandler.isMouseGrabbed()) {
@@ -96,33 +71,56 @@ public final class RDPMouseClient {
         }
         wasFreeMouse = holdingFree;
 
-        // Keyboard pan — divide by the vanilla sensitivity factor so pan speed is
-        // independent of the mouse sensitivity setting, then apply 2.5x multiplier.
-        // Vanilla applies: rotation = accumulatedDX * (sens*0.6+0.2)^3 * 8
-        // We pre-divide so that multiplication cancels out.
+        syncAbsoluteMode(mc, window);
+        tickPan(mc, window);
+    }
+
+    /** Applies the absolute mode while enabled and the mouse is grabbed. */
+    private void syncAbsoluteMode(Minecraft mc, long window) {
+        boolean grabbed = mc.mouseHandler.isMouseGrabbed();
+        boolean want = RDPMouseState.enabled && grabbed;
+
+        if (want && !RDPMouseState.applied) {
+            RDPMouseSdl.enterAbsoluteMode(window);
+            RDPMouseState.reset();
+            RDPMouseState.applied = true;
+        } else if (want) {
+            RDPMouseSdl.keepAbsolute(window);
+            RDPMouseSdl.confineToWindow(window); // window size may change
+        } else if (!want && RDPMouseState.applied) {
+            if (grabbed) {
+                RDPMouseSdl.restoreRelativeMode(window); // toggled off, mouse stays grabbed
+            } else {
+                RDPMouseSdl.clearConfinement(window);    // vanilla already released the mouse
+            }
+            RDPMouseState.reset();
+            RDPMouseState.applied = false;
+        }
+    }
+
+    /** Arrow keys -> synthetic mouse movement through onMove (bypassed by the mixin wrapper). */
+    private void tickPan(Minecraft mc, long window) {
         double sens = mc.options.sensitivity().get();
         double d = sens * 0.6 + 0.2;
-        double sensitivityFactor = d * d * d * 8.0;
+        double factor = d * d * d * 8.0; // vanilla sensitivity formula
 
-        if (PAN_LEFT.isDown()) {
-            RDPMouseState.panDX -= panSpeed(panLeftTicks++) * 2.5 / sensitivityFactor;
-        } else {
-            panLeftTicks = 0;
-        }
-        if (PAN_RIGHT.isDown()) {
-            RDPMouseState.panDX += panSpeed(panRightTicks++) * 2.5 / sensitivityFactor;
-        } else {
-            panRightTicks = 0;
-        }
-        if (PAN_UP.isDown()) {
-            RDPMouseState.panDY -= panSpeed(panUpTicks++) * 2.5 / sensitivityFactor;
-        } else {
-            panUpTicks = 0;
-        }
-        if (PAN_DOWN.isDown()) {
-            RDPMouseState.panDY += panSpeed(panDownTicks++) * 2.5 / sensitivityFactor;
-        } else {
-            panDownTicks = 0;
+        if (PAN_LEFT.isDown())  RDPMouseState.panDX -= panSpeed(panLeftTicks++)  * 2.5 / factor; else panLeftTicks = 0;
+        if (PAN_RIGHT.isDown()) RDPMouseState.panDX += panSpeed(panRightTicks++) * 2.5 / factor; else panRightTicks = 0;
+        if (PAN_UP.isDown())    RDPMouseState.panDY -= panSpeed(panUpTicks++)    * 2.5 / factor; else panUpTicks = 0;
+        if (PAN_DOWN.isDown())  RDPMouseState.panDY += panSpeed(panDownTicks++)  * 2.5 / factor; else panDownTicks = 0;
+
+        double px = RDPMouseState.panDX, py = RDPMouseState.panDY;
+        if (px == 0 && py == 0) return;
+        RDPMouseState.panDX = 0;
+        RDPMouseState.panDY = 0;
+        if (!mc.mouseHandler.isMouseGrabbed()) return;
+
+        MouseHandlerAccess access = (MouseHandlerAccess) mc.mouseHandler;
+        RDPMouseState.bypass = true;
+        try {
+            access.rdpmouse$invokeOnMove(window, access.rdpmouse$getXpos() + px, access.rdpmouse$getYpos() + py, px, py);
+        } finally {
+            RDPMouseState.bypass = false;
         }
     }
 }
